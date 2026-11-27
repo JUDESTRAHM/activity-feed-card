@@ -2,9 +2,7 @@
 
 A Lovelace card for Home Assistant that shows one timeline of what just happened: entity changes, upcoming calendar events and persistent notifications. No dependencies, one JavaScript file, a visual editor included.
 
-Ready-made dashboard layouts using this card: https://dashpack.judestrahm.workers.dev/
-
-![Activity Feed Card](https://raw.githubusercontent.com/JUDESTRAHM/activity-feed-card/main/screenshot.png)
+![Activity Feed Card](https://raw.githubusercontent.com/JUDESTRAHM/lovelace-activity-feed-card/main/screenshot.png)
 
 _The screenshot is rendered from a mocked `hass` object in a test page (see `test/`)._
 
@@ -48,6 +46,43 @@ max_item_count: 20
 | `empty_text` | `Nothing to show` | Text for an empty card. |
 
 Rows are sorted by timestamp, newest first. Entity rows use the entity's `last_changed`, notifications use their creation time, calendar events use their start time (so upcoming events sit at the top).
+
+## Example dashboard
+
+A small sample view you can paste into the raw configuration editor (replace the placeholder entity ids with your own):
+
+```yaml
+title: Front door
+path: front-door
+type: sections
+max_columns: 2
+sections:
+  - type: grid
+    cards:
+      - type: tile
+        entity: lock.front_door
+      - type: tile
+        entity: binary_sensor.front_door
+      - type: entities
+        title: Status
+        entities:
+          - binary_sensor.front_door_motion
+          - lock.front_door
+  - type: grid
+    cards:
+      - type: custom:activity-feed-card
+        title: Recent
+        entities:
+          - binary_sensor.front_door
+          - lock.front_door
+        id_filter: ^binary_sensor\.front_door_
+        max_item_count: 8
+        show_icons: true
+        show_empty: false
+        show_notifications: false
+```
+
+8 more ready-made views (living room, bedroom, kitchen, cameras, security, energy, mobile) are in the Home Dashboard Layout Pack ($9): https://dashpack.judestrahm.workers.dev/
 
 ## Coming from `home-feed-card`
 
