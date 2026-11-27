@@ -1,63 +1,68 @@
-# HA Card Template
+# Activity Feed Card
 
-![Illustrative preview of the example card](docs/preview.svg)
+A Lovelace card for Home Assistant that shows one timeline of what just happened: entity changes, upcoming calendar events and persistent notifications. No dependencies, one JavaScript file, a visual editor included.
 
-Reusable starter for Home Assistant Lovelace custom cards. **This repository is a development template, not a finished card for the HACS catalog.**
+![Activity Feed Card](https://raw.githubusercontent.com/JUDESTRAHM/activity-feed-card/main/screenshot.png)
 
-## Features
-- Minimal working custom card and visual editor with entity selection, accent color and name visibility.
-- Seven languages: English, Spanish, Portuguese, French, German, Italian and Dutch.
-- Responsive styling using Home Assistant theme variables, HTML escaping and safe unavailable states.
-- `hacs.json`, HACS validation workflow, Node.js syntax and smoke tests.
-- `main` for reviewed code; `develop` for changes.
+_The screenshot is rendered from a mocked `hass` object in a test page (see `test/`)._
 
-## Create a new card
-1. Click **Use this template** (repository owner must enable **Template repository** in Settings).
-2. Follow [New project checklist](docs/NEW_PROJECT.md) to rename the card, editor, resource and tests.
-3. Replace sample functionality, customize the editor, document the configuration and test on Home Assistant.
-4. Validate using `node --check ha-card-template.js` and `node --test tests/card.test.cjs`.
-5. Publish a release and request inclusion in HACS **only for the finished, validated project**.
+## Install
 
-### Example configuration
+HACS: open HACS, search for "Activity Feed Card" under Frontend, download, reload the browser.
+
+Manual: copy `activity-feed-card.js` to `config/www/`, then add a dashboard resource `/local/activity-feed-card.js` of type `JavaScript module`.
+
+## Use
+
+Add the card from the dashboard card picker ("Activity Feed Card") and use the visual editor, or in YAML:
+
 ```yaml
-type: custom:ha-card-template
-entity: sensor.example
-accent: "#00a6d6"
-show_name: true
+type: custom:activity-feed-card
+title: Home activity
+entities:
+  - binary_sensor.front_door
+  - entity: lock.back_door
+    name: Back door
+    more_info_on_tap: false
+calendars:
+  - calendar.family
+id_filter: ^binary_sensor\.motion_
+max_item_count: 20
 ```
-Load `ha-card-template.js` as a Lovelace JavaScript module before using the example card. No user-specific entities or credentials are included.
 
-## Scope
-The editor and sample entity card are functional starting points, **not** a complete block-based card builder. Reuse architectural patterns rather than copying XPeng/Snapmaker hardware-specific behavior. A future universal card is a separate project.
+| Option | Default | Description |
+| --- | --- | --- |
+| `title` | `Activity` | Card title. Empty string hides it. |
+| `entities` | `[]` | Entity ids, or objects with `entity`, `name`, `icon`, `more_info_on_tap`. |
+| `id_filter` | none | Regular expression. Every entity whose id matches is added. |
+| `calendars` | `[]` | Calendar entities. `calendar` is accepted as an alias. |
+| `days_ahead` | `7` | How far ahead to show calendar events. |
+| `show_notifications` | `true` | Include persistent notifications. |
+| `max_item_count` | `20` | Maximum rows. |
+| `show_icons` | `true` | Show the icon column. |
+| `state_color` | `true` | Colour icons of active entities. |
+| `more_info_on_tap` | `true` | Tap a row to open the entity dialog. |
+| `show_empty` | `true` | When false the card hides itself with no rows. |
+| `empty_text` | `Nothing to show` | Text for an empty card. |
 
----
+Rows are sorted by timestamp, newest first. Entity rows use the entity's `last_changed`, notifications use their creation time, calendar events use their start time (so upcoming events sit at the top).
 
-# Plantilla de tarjetas Home Assistant
+## Coming from `home-feed-card`
 
-Base reutilizable para desarrollar tarjetas personalizadas de Lovelace. **Este repositorio es una plantilla de desarrollo, no una tarjeta terminada para el catálogo de HACS.**
+The option names `title`, `entities`, `calendars`, `id_filter`, `max_item_count`, `show_empty`, `more_info_on_tap` and `state_color` carry over, so for simple setups you can change `type: custom:home-feed-card` to `type: custom:activity-feed-card`. Options this card does not implement (for example `card_id`, `multiple_items`, `content_template`) are ignored. This is an independent project and not affiliated with that card.
 
-## Funciones
-- Tarjeta mínima y editor visual con selección de entidad, color de acento y visibilidad del nombre.
-- Siete idiomas: inglés, español, portugués, francés, alemán, italiano y neerlandés.
-- Diseño adaptable mediante variables de tema de Home Assistant, escape de HTML y gestión de estados no disponibles.
-- Configuración `hacs.json`, validación HACS, pruebas sintácticas y pruebas básicas Node.js.
-- Rama `main` para código revisado y `develop` para desarrollo.
+## Known limits
 
-## Crear una tarjeta nueva
-1. Pulsa **Use this template** (el propietario debe activar **Template repository** en Settings).
-2. Sigue la [lista de nuevo proyecto](docs/NEW_PROJECT.md) para renombrar tarjeta, editor, recurso y pruebas.
-3. Sustituye la lógica de ejemplo, personaliza el editor, documenta las opciones y prueba en Home Assistant.
-4. Ejecuta `node --check ha-card-template.js` y `node --test tests/card.test.cjs`.
-5. Publica una Release y solicita la inclusión en HACS **solo cuando el proyecto nuevo esté terminado y validado**.
+- The visual editor edits plain entity ids. Rows written in object form (custom name or icon) are kept in YAML; switch to the code editor for those.
+- Tested with a mocked `hass` object in jsdom and headless Chromium. Not yet tested on a live Home Assistant install; please open an issue if something differs on yours.
 
-### Configuración de ejemplo
-```yaml
-type: custom:ha-card-template
-entity: sensor.example
-accent: "#00a6d6"
-show_name: true
+## Development
+
 ```
-Antes de usarla, añade `ha-card-template.js` como recurso JavaScript de Lovelace. No se incluyen entidades ni credenciales personales.
+npm install
+npm test
+```
 
-## Alcance
-El editor y la tarjeta de ejemplo son puntos de partida funcionales, **no** un constructor completo de bloques. La futura tarjeta universal será un proyecto independiente.
+## License
+
+MIT
