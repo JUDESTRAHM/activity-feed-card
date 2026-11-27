@@ -2,6 +2,8 @@
 
 A Lovelace card for Home Assistant that shows one timeline of what just happened: entity changes, upcoming calendar events and persistent notifications. No dependencies, one JavaScript file, a visual editor included.
 
+Ready-made dashboard layouts using this card: https://dashpack.judestrahm.workers.dev/
+
 ![Activity Feed Card](https://raw.githubusercontent.com/JUDESTRAHM/activity-feed-card/main/screenshot.png)
 
 _The screenshot is rendered from a mocked `hass` object in a test page (see `test/`)._
