@@ -154,6 +154,122 @@ test("days_ahead: 1 runs through the end of tomorrow; missing uses 7", async () 
   assert.deepEqual(ends, [m1.getTime(), m7.getTime()]);
 });
 
+
+// ---- 1.1.0: home-feed-card parity ----
+const texts = (el) => rows(el).map((r) => r.querySelector(".text")?.textContent ?? "");
+const hassWith = (states, extra = {}) => { const h = mockHass(extra); Object.assign(h.states, states); return h; };
+const ST = (state, attributes = {}, m = 5) => ({ state, attributes, last_changed: new Date(Date.now() - m * 60000).toISOString() });
+
+test("exclude_states hides matching states", async () => {
+  const el = await make({ show_notifications: false, entities: [{ entity: "binary_sensor.front_door", exclude_states: ["on"] }, "binary_sensor.hallway_motion"] });
+  assert.deepEqual(titles(el), ["Hallway motion"]);
+});
+test("state_map renames states (entity and top level)", async () => {
+  const el = await make({ show_notifications: false, entities: [{ entity: "lock.back_door", state_map: { locked: "Secured" } }, "binary_sensor.front_door"], state_map: { on: "Open!" } });
+
+  assert.ok(texts(el).includes("Secured"));
+  assert.ok(texts(el).includes("Open!"));
+});
+test("attribute shows an attribute instead of the state", async () => {
+  const h = hassWith({ "sensor.phone": ST("home", { battery: 83 }) });
+  const el = await make({ show_notifications: false, entities: [{ entity: "sensor.phone", attribute: "battery" }] }, h);
+  assert.equal(texts(el)[0], "83");
+});
+test("content_template renders display_name, state and attributes", async () => {
+  const h = hassWith({ "device_tracker.me": ST("not_home", { friendly_name: "Me", latitude: 1.5 }) });
+  const el = await make({ show_notifications: false, entities: [{ entity: "device_tracker.me", content_template: "{{display_name}} is {{state}} at {{latitude}}", state_map: { not_home: "away" } }] }, h);
+  assert.equal(titles(el)[0], "Me is away at 1.5");
+});
+test("content_template output is escaped", async () => {
+  const h = hassWith({ "sensor.x": ST("1", { friendly_name: "<img src=x onerror=1>" }) });
+  const el = await make({ show_notifications: false, entities: [{ entity: "sensor.x", content_template: "{{display_name}}" }] }, h);
+  assert.equal(el.shadowRoot.querySelector("img"), null);
+});
+test("include_history shows past states, drops unknown and repeats, honors max_history", async () => {
+  const t = (m) => new Date(Date.now() - m * 60000).toISOString();
+  const calls = [];
+  const h = mockHass({ callApi: async (method, path) => {
+    calls.push(path);
+    if (path.startsWith("history/period/")) return [[
+      { state: "off", last_changed: t(300) }, { state: "unknown", last_changed: t(200) }, { state: "off", last_changed: t(190) },
+      { state: "on", last_changed: t(100) }, { state: "off", last_changed: t(50) }, { state: "on", last_changed: t(3) },
+    ]];
+    return [];
+  } });
+  let el = await make({ show_notifications: false, entities: [{ entity: "binary_sensor.front_door", include_history: true, max_history: 3 }] }, h);
+  assert.equal(rows(el).length, 3);
+  assert.deepEqual(texts(el), ["On", "Off", "On"]);
+  assert.match(calls[0], /filter_entity_id=binary_sensor\.front_door/);
+  el = await make({ show_notifications: false, entities: [{ entity: "binary_sensor.front_door", include_history: true, max_history: 10, remove_repeats: false }] }, h);
+  assert.equal(rows(el).length, 5); // unknown dropped, repeats kept
+});
+test("include_history failure falls back to current state", async () => {
+  const h = mockHass({ callApi: async () => { throw new Error("nope"); } });
+  const el = await make({ show_notifications: false, entities: [{ entity: "binary_sensor.front_door", include_history: true }] }, h);
+  assert.equal(rows(el).length, 1);
+});
+test("compact_mode, max_height and scrollbars_enabled", async () => {
+  let el = await make({ show_notifications: false, compact_mode: true, max_height: "10em", entities: ["binary_sensor.front_door"] });
+  assert.ok(rows(el)[0].classList.contains("compact"));
+  assert.match(el.shadowRoot.querySelector("ul").getAttribute("style"), /max-height:10em/);
+  el = await make({ show_notifications: false, scrollbars_enabled: false, entities: ["binary_sensor.front_door"] });
+  assert.ok(el.shadowRoot.querySelector("ul").classList.contains("clip"));
+});
+test("calendar_time_format and entity format", async () => {
+  const el = await make({ show_notifications: false, calendars: ["calendar.family"], calendar_time_format: "time", entities: [{ entity: "binary_sensor.front_door", format: "datetime" }] });
+  const times = [...el.shadowRoot.querySelectorAll("time")].map((x) => x.textContent);
+  assert.ok(times.every((x) => !/ago|in \d/.test(x)), times.join("|"));
+});
+test("calendar_days_forward is an alias of days_ahead; calendar_days_back widens the start", async () => {
+  const urls = [];
+  const h = mockHass({ callApi: async (m, p) => { urls.push(p); return []; } });
+  await make({ show_notifications: false, calendars: ["calendar.family"], calendar_days_forward: 0, calendar_days_back: 2 }, h);
+  const q = new URL("http://x/" + urls[0]).searchParams;
+  const start = new Date(q.get("start")), end = new Date(q.get("end"));
+  const midnight = new Date(); midnight.setHours(24, 0, 0, 0);
+  assert.equal(+end, +midnight);
+  assert.ok(Date.now() - +start >= 2 * 86400000 - 1000);
+});
+test("notification_filter filters notifications by id; show_notification_title false shows message only", async () => {
+  const h = mockHass();
+  h.connection.subscribeMessage = async (cb) => {
+    cb({ type: "current", notifications: {
+      home_feed_a: { notification_id: "home_feed_a", title: "T", message: "Keep me", created_at: new Date().toISOString() },
+      other: { notification_id: "other", title: "T2", message: "Drop me", created_at: new Date().toISOString() } } });
+    return () => {};
+  };
+  const el = await make({ entities: [], notification_filter: "^home_feed_", show_notification_title: false }, h);
+  assert.deepEqual(titles(el), ["Keep me"]);
+});
+test("automations use last_triggered and skip never-triggered ones", async () => {
+  const h = hassWith({
+    "automation.a": ST("on", { friendly_name: "Porch", last_triggered: new Date(Date.now() - 600000).toISOString() }),
+    "automation.b": ST("on", { friendly_name: "Never", last_triggered: null }),
+  });
+  const el = await make({ show_notifications: false, entities: ["automation.a", "automation.b"] }, h);
+  assert.deepEqual(titles(el), ["Porch"]);
+  assert.equal(texts(el)[0], "Triggered");
+});
+test("timestamp sensors use the state as the time", async () => {
+  const when = new Date(Date.now() + 3 * 3600000).toISOString();
+  const h = hassWith({ "sensor.alarm": ST(when, { friendly_name: "Next alarm", device_class: "timestamp" }) });
+  const el = await make({ show_notifications: false, entities: ["sensor.alarm"] }, h);
+  assert.equal(rows(el)[0].querySelector("time").getAttribute("datetime"), when);
+});
+test("multiple_items expands an attribute list with timestamp_property and content_template", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const h = hassWith({ "sensor.reddit": ST("5", { friendly_name: "Reddit", posts: [{ title: "One", created: now - 60 }, { title: "Two", created: now - 3600 }, { title: "Three", created: now - 7200 }] }) });
+  const el = await make({ show_notifications: false, entities: [{ entity: "sensor.reddit", multiple_items: true, list_attribute: "posts", timestamp_property: "created", max_items: 2, content_template: "{{title}}!" }] }, h);
+  assert.deepEqual(titles(el), ["One!", "Two!"]);
+});
+test("multiple_items without list_attribute is a readable error", () => {
+  assert.throws(() => mod.normalizeConfig({ entities: [{ entity: "sensor.a", multiple_items: true }] }), /list_attribute/);
+});
+test("renderTemplate and formatTime helpers", () => {
+  assert.equal(mod.renderTemplate("{{a}}-{{b.c}}-{{zz}}", { a: 1 }, { b: { c: 2 } }), "1-2-");
+  assert.match(mod.formatTime(new Date("2026-01-02T15:04:00"), "date", new Date(), "en"), /2026/);
+});
+
 test("cleanup: disconnect clears timers", () => {
   document.body.innerHTML = "";
   dom.window.close();
