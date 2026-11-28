@@ -3,7 +3,7 @@
  * MIT License. Independent implementation; no code from other cards.
  * A feed of entity changes, calendar events and persistent notifications.
  */
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.0.1";
 // Reserved for a future optional supporter tier. Nothing is gated today.
 const PRO_ENABLED = false;
 
@@ -74,7 +74,10 @@ export function normalizeConfig(config) {
     try { c._idRegex = new RegExp(c.id_filter); } catch (e) { throw new Error("id_filter is not a valid regular expression"); }
   }
   c.max_item_count = Math.max(1, Number(c.max_item_count) || DEFAULTS.max_item_count);
-  c.days_ahead = Math.max(1, Number(c.days_ahead) || DEFAULTS.days_ahead);
+  { // 0 = today only (home-feed-card compatible); N = through the end of the day N days from today
+    const d = Number(c.days_ahead);
+    c.days_ahead = c.days_ahead === undefined || c.days_ahead === null || c.days_ahead === "" || !Number.isFinite(d) ? DEFAULTS.days_ahead : Math.min(365, Math.max(0, Math.floor(d)));
+  }
   if (c.license && !PRO_ENABLED) { /* accepted and ignored: no paid features exist yet */ }
   return c;
 }
@@ -162,7 +165,10 @@ export class ActivityFeedCard extends HTMLElement {
     if (now - this._eventsFetchedAt < c.calendar_refresh_minutes * 60000) return;
     this._eventsFetchedAt = now;
     const start = new Date(now).toISOString();
-    const end = new Date(now + c.days_ahead * 86400000).toISOString();
+    const endDay = new Date(now);
+    endDay.setHours(24, 0, 0, 0); // local midnight ending today
+    endDay.setDate(endDay.getDate() + c.days_ahead);
+    const end = endDay.toISOString();
     const out = [];
     await Promise.all(
       c.calendars.map(async (cal) => {
@@ -277,7 +283,7 @@ const EDITOR_SCHEMA = [
   { name: "calendars", selector: { entity: { multiple: true, filter: { domain: "calendar" } } } },
   { name: "id_filter", selector: { text: {} } },
   { name: "max_item_count", selector: { number: { min: 1, max: 100, mode: "box" } } },
-  { name: "days_ahead", selector: { number: { min: 1, max: 60, mode: "box" } } },
+  { name: "days_ahead", selector: { number: { min: 0, max: 60, mode: "box" } } },
   { name: "show_notifications", selector: { boolean: {} } },
   { name: "show_icons", selector: { boolean: {} } },
   { name: "state_color", selector: { boolean: {} } },
