@@ -130,6 +130,30 @@ test("editor emits config-changed", async () => {
   assert.equal(cfg.title, "T");
 });
 
+
+test("days_ahead: 0 means today only (end = local midnight tonight), not the 7-day default", async () => {
+  const paths = [];
+  const hass = mockHass({ callApi: async (m, p) => { paths.push(p); return []; } });
+  await make({ calendars: ["calendar.family"], entities: [], days_ahead: 0, show_notifications: false }, hass);
+  await tick();
+  assert.equal(paths.length, 1);
+  const end = new Date(decodeURIComponent(paths[0].match(/end=([^&]+)/)[1]));
+  const midnight = new Date(); midnight.setHours(24, 0, 0, 0);
+  assert.equal(end.getTime(), midnight.getTime());
+});
+
+test("days_ahead: 1 runs through the end of tomorrow; missing uses 7", async () => {
+  const paths = [];
+  const hass = mockHass({ callApi: async (m, p) => { paths.push(p); return []; } });
+  await make({ calendars: ["calendar.family"], entities: [], days_ahead: 1, show_notifications: false }, hass);
+  await make({ calendars: ["calendar.family"], entities: [], show_notifications: false }, hass);
+  await tick();
+  const ends = paths.map((p) => new Date(decodeURIComponent(p.match(/end=([^&]+)/)[1])).getTime());
+  const m1 = new Date(); m1.setHours(24, 0, 0, 0); m1.setDate(m1.getDate() + 1);
+  const m7 = new Date(); m7.setHours(24, 0, 0, 0); m7.setDate(m7.getDate() + 7);
+  assert.deepEqual(ends, [m1.getTime(), m7.getTime()]);
+});
+
 test("cleanup: disconnect clears timers", () => {
   document.body.innerHTML = "";
   dom.window.close();
