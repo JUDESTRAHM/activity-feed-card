@@ -36,7 +36,7 @@ max_item_count: 20
 | `entities` | `[]` | Entity ids, or objects with `entity`, `name`, `icon`, `more_info_on_tap`. |
 | `id_filter` | none | Regular expression. Every entity whose id matches is added. |
 | `calendars` | `[]` | Calendar entities. `calendar` is accepted as an alias. |
-| `days_ahead` | `7` | How far ahead to show calendar events. |
+| `days_ahead` | `7` | How many days ahead to show calendar events. `0` = today only (until midnight); `1` = today and tomorrow. |
 | `show_notifications` | `true` | Include persistent notifications. |
 | `max_item_count` | `20` | Maximum rows. |
 | `show_icons` | `true` | Show the icon column. |
