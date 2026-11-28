@@ -3,7 +3,7 @@
  * MIT License. Independent implementation; no code from other cards.
  * A feed of entity changes, calendar events and persistent notifications.
  */
-const CARD_VERSION = "1.0.1";
+const CARD_VERSION = "1.1.0";
 // Reserved for a future optional supporter tier. Nothing is gated today.
 const PRO_ENABLED = false;
 
@@ -39,7 +39,12 @@ const DEFAULTS = {
   state_color: true,
   days_ahead: 7,
   calendar_refresh_minutes: 5,
+  calendar_days_back: 0,
+  calendar_time_format: "relative",
+  compact_mode: false,
+  scrollbars_enabled: true,
 };
+const TIME_FORMATS = ["relative", "date", "time", "datetime"];
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -53,6 +58,25 @@ export function relativeTime(date, now = new Date(), locale) {
   if (abs < 3600) return rtf.format(Math.round(diff / 60), "minute");
   if (abs < 86400) return rtf.format(Math.round(diff / 3600), "hour");
   return rtf.format(Math.round(diff / 86400), "day");
+}
+
+export function formatTime(date, format, now, locale) {
+  const loc = locale || undefined;
+  const f = (o) => { try { return new Intl.DateTimeFormat(loc, o).format(date); } catch (e) { return new Intl.DateTimeFormat("en", o).format(date); } };
+  if (format === "date") return f({ dateStyle: "medium" });
+  if (format === "time") return f({ timeStyle: "short" });
+  if (format === "datetime") return f({ dateStyle: "medium", timeStyle: "short" });
+  return relativeTime(date, now, loc);
+}
+// {{name}} placeholders; looks up each dotted name in the given objects in order.
+export function renderTemplate(tpl, ...sources) {
+  return String(tpl).replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, key) => {
+    for (const src of sources) {
+      const v = key.split(".").reduce((o, k) => (o == null ? undefined : o[k]), src);
+      if (v !== undefined && v !== null) return typeof v === "object" ? JSON.stringify(v) : String(v);
+    }
+    return "";
+  });
 }
 
 export function normalizeConfig(config) {
@@ -78,6 +102,21 @@ export function normalizeConfig(config) {
     const d = Number(c.days_ahead);
     c.days_ahead = c.days_ahead === undefined || c.days_ahead === null || c.days_ahead === "" || !Number.isFinite(d) ? DEFAULTS.days_ahead : Math.min(365, Math.max(0, Math.floor(d)));
   }
+  // home-feed-card names: calendar_days_forward (same meaning as days_ahead) when days_ahead is not set
+  if (config.days_ahead === undefined && config.calendar_days_forward !== undefined) {
+    const f = Number(config.calendar_days_forward);
+    if (Number.isFinite(f)) c.days_ahead = Math.min(365, Math.max(0, Math.floor(f)));
+  }
+  c.calendar_days_back = Math.min(365, Math.max(0, Math.floor(Number(c.calendar_days_back)) || 0));
+  if (!TIME_FORMATS.includes(c.calendar_time_format)) c.calendar_time_format = "relative";
+  if (c.notification_filter) {
+    try { c._notifRegex = new RegExp(c.notification_filter); } catch (e) { throw new Error("notification_filter is not a valid regular expression"); }
+  }
+  c.entities = c.entities.map((e) => {
+    for (const k of ["exclude_states"]) if (e[k] !== undefined && !Array.isArray(e[k])) throw new Error(`${k} must be a list`);
+    if (e.multiple_items && !e.list_attribute) throw new Error("multiple_items needs list_attribute");
+    return e;
+  });
   if (c.license && !PRO_ENABLED) { /* accepted and ignored: no paid features exist yet */ }
   return c;
 }
@@ -88,6 +127,8 @@ export class ActivityFeedCard extends HTMLElement {
     this._notifications = [];
     this._events = [];
     this._eventsFetchedAt = 0;
+    this._history = {};
+    this._historyFetchedAt = 0;
     this._sig = "";
     this.attachShadow({ mode: "open" });
   }
@@ -104,6 +145,7 @@ export class ActivityFeedCard extends HTMLElement {
     this._config = normalizeConfig(config);
     this._sig = "";
     this._eventsFetchedAt = 0;
+    this._historyFetchedAt = 0;
     if (this._hass) this._update();
   }
 
@@ -164,7 +206,10 @@ export class ActivityFeedCard extends HTMLElement {
     const now = Date.now();
     if (now - this._eventsFetchedAt < c.calendar_refresh_minutes * 60000) return;
     this._eventsFetchedAt = now;
-    const start = new Date(now).toISOString();
+    const startDay = new Date(now);
+    startDay.setHours(0, 0, 0, 0);
+    startDay.setDate(startDay.getDate() - c.calendar_days_back);
+    const start = (c.calendar_days_back ? startDay : new Date(now)).toISOString();
     const endDay = new Date(now);
     endDay.setHours(24, 0, 0, 0); // local midnight ending today
     endDay.setDate(endDay.getDate() + c.days_ahead);
@@ -183,6 +228,30 @@ export class ActivityFeedCard extends HTMLElement {
     this._update();
   }
 
+  async _fetchHistory() {
+    const c = this._config;
+    const wanted = c.entities.filter((e) => e.include_history);
+    if (!wanted.length || !this._hass?.callApi) return;
+    const now = Date.now();
+    if (now - this._historyFetchedAt < c.calendar_refresh_minutes * 60000) return;
+    this._historyFetchedAt = now;
+    const start = new Date(now - 86400000).toISOString();
+    await Promise.all(wanted.map(async (cfg) => {
+      try {
+        const res = await this._hass.callApi("GET", `history/period/${encodeURIComponent(start)}?filter_entity_id=${encodeURIComponent(cfg.entity)}&minimal_response&no_attributes`);
+        this._history[cfg.entity] = ((res && res[0]) || []).map((r) => ({ state: r.state, ts: new Date(r.last_changed || r.last_updated) }));
+      } catch (e) { /* history is optional; fall back to the current state */ }
+    }));
+    this._sig = "";
+    this._update();
+  }
+
+  _label(cfg, st, stateValue) {
+    const map = cfg.state_map || this._config.state_map;
+    if (map && Object.prototype.hasOwnProperty.call(map, stateValue)) return String(map[stateValue]);
+    return null;
+  }
+
   _collect() {
     const c = this._config;
     const h = this._hass;
@@ -194,26 +263,83 @@ export class ActivityFeedCard extends HTMLElement {
       seen.add(cfg.entity);
       const domain = cfg.entity.split(".")[0];
       const dc = st.attributes?.device_class;
-      const icon = cfg.icon || st.attributes?.icon || (domain === "binary_sensor" && BINARY_ICONS[dc]) || DOMAIN_ICONS[domain] || "mdi:circle-medium";
+      const icon = cfg.icon || st.attributes?.icon || (domain === "binary_sensor" && BINARY_ICONS[dc]) || DOMAIN_ICONS[domain] || (domain === "automation" && "mdi:robot") || "mdi:circle-medium";
       const name = cfg.name || st.attributes?.friendly_name || cfg.entity;
-      items.push({
-        kind: "entity", ts: new Date(st.last_changed), title: name,
-        text: cfg.format_state === false ? "" : this._stateText(st),
-        icon, entity: cfg.entity, on: ["on", "open", "unlocked", "home", "playing", "detected"].includes(st.state),
-        tap: cfg.more_info_on_tap ?? c.more_info_on_tap,
-      });
+      const tap = cfg.more_info_on_tap ?? c.more_info_on_tap;
+      const fmt = TIME_FORMATS.includes(cfg.format) ? cfg.format : "relative";
+      const excluded = (cfg.exclude_states || []).map(String);
+      const on = (state) => ["on", "open", "unlocked", "home", "playing", "detected"].includes(state);
+      const label = (state, sourceSt) => {
+        if (cfg.attribute) {
+          const v = st.attributes?.[cfg.attribute];
+          if (v === undefined || v === null) return "";
+          return this._label(cfg, sourceSt, String(v)) ?? String(v);
+        }
+        const mapped = this._label(cfg, sourceSt, state);
+        if (mapped !== null) return mapped;
+        return this._stateText({ ...sourceSt, state });
+      };
+      const text = (state) => {
+        const shown = cfg.format_state === false ? "" : label(state, st);
+        if (cfg.content_template) {
+          return { title: renderTemplate(cfg.content_template, { display_name: name, state: shown, raw_state: state }, st.attributes || {}), text: "" };
+        }
+        return { title: name, text: shown };
+      };
+      const push = (ts, state) => {
+        if (excluded.includes(String(state))) return;
+        const t = text(state);
+        items.push({ kind: "entity", ts, title: t.title, text: t.text, icon, entity: cfg.entity, on: on(state), tap, fmt });
+      };
+      if (cfg.multiple_items) {
+        const list = st.attributes?.[cfg.list_attribute];
+        if (!Array.isArray(list)) return;
+        const max = Math.max(1, Number(cfg.max_items) || 5);
+        list.slice(0, max).forEach((it) => {
+          const obj = it && typeof it === "object" ? it : { value: it };
+          let ts = new Date(st.last_changed);
+          const raw = cfg.timestamp_property ? obj[cfg.timestamp_property] : undefined;
+          if (raw !== undefined && raw !== null) {
+            const d = typeof raw === "number" || /^\d+(\.\d+)?$/.test(String(raw)) ? new Date(Number(raw) * (Number(raw) < 1e11 ? 1000 : 1)) : new Date(raw);
+            if (!isNaN(d)) ts = d;
+          }
+          items.push({ kind: "entity", ts, title: renderTemplate(cfg.content_template || "{{title}}", obj, { display_name: name }), text: "", icon, entity: cfg.entity, on: false, tap, fmt });
+        });
+        return;
+      }
+      if (domain === "automation") {
+        if (!st.attributes?.last_triggered) return; // never triggered
+        const t = text("Triggered");
+        items.push({ kind: "entity", ts: new Date(st.attributes.last_triggered), title: t.title, text: cfg.state_map ? t.text : (cfg.content_template ? "" : "Triggered"), icon, entity: cfg.entity, on: true, tap, fmt });
+        return;
+      }
+      if (domain === "sensor" && dc === "timestamp" && !cfg.attribute) {
+        const d = new Date(st.state);
+        if (!isNaN(d)) { items.push({ kind: "entity", ts: d, title: name, text: "", icon, entity: cfg.entity, on: false, tap, fmt }); return; }
+      }
+      const hist = cfg.include_history ? this._history[cfg.entity] : null;
+      if (hist && hist.length) {
+        let rows = hist.filter((r) => r.state !== "unknown" && !isNaN(r.ts));
+        if (cfg.remove_repeats !== false) rows = rows.filter((r, i) => i === 0 || r.state !== rows[i - 1].state);
+        rows.sort((x, y) => y.ts - x.ts);
+        rows.slice(0, Math.max(1, Number(cfg.max_history) || 3)).forEach((r) => push(r.ts, r.state));
+        return;
+      }
+      push(new Date(st.last_changed), st.state);
     };
     c.entities.forEach(add);
     if (c._idRegex) Object.keys(h.states).filter((id) => c._idRegex.test(id)).sort().forEach((id) => add({ entity: id }));
     if (c.show_notifications) {
       for (const n of this._notifications) {
-        items.push({ kind: "notification", ts: new Date(n.created_at), title: n.title || "Notification", text: n.message || "", icon: "mdi:bell", on: true });
+        if (c._notifRegex && !c._notifRegex.test(String(n.notification_id ?? ""))) continue;
+        const hideTitle = c.show_notification_title === false;
+        items.push({ kind: "notification", ts: new Date(n.created_at), title: hideTitle ? n.message || n.title || "Notification" : n.title || "Notification", text: hideTitle ? "" : n.message || "", icon: "mdi:bell", on: true, fmt: c.calendar_time_format });
       }
     }
     for (const ev of this._events) {
       const s = ev.start?.dateTime || ev.start?.date || ev.start;
       if (!s) continue;
-      items.push({ kind: "calendar", ts: new Date(s), title: ev.summary || "Event", text: ev.location || "", icon: "mdi:calendar", on: false });
+      items.push({ kind: "calendar", ts: new Date(s), title: ev.summary || "Event", text: ev.location || "", icon: "mdi:calendar", on: false, fmt: c.calendar_time_format });
     }
     items.sort((a, b) => b.ts - a.ts);
     return items.slice(0, c.max_item_count);
@@ -230,8 +356,9 @@ export class ActivityFeedCard extends HTMLElement {
   _update() {
     if (!this._config || !this._hass) return;
     this._fetchEvents();
+    this._fetchHistory();
     const items = this._collect();
-    const sig = JSON.stringify(items.map((i) => [i.kind, i.title, i.text, +i.ts, i.on])) + (this._config.title || "");
+    const sig = JSON.stringify(items.map((i) => [i.kind, i.title, i.text, +i.ts, i.on])) + (this._config.title || "") + (this._config.compact_mode ? "c" : "");
     if (sig === this._sig) return;
     this._sig = sig;
     this._render(items);
@@ -245,10 +372,10 @@ export class ActivityFeedCard extends HTMLElement {
     this.style.display = "";
     const rows = items.map((i, idx) => {
       const color = c.state_color && i.on ? "var(--state-active-color, var(--primary-color, #03a9f4))" : "var(--secondary-text-color, #727272)";
-      return `<li class="row ${i.kind}" data-idx="${idx}" ${i.tap ? 'tabindex="0" role="button"' : ""}>
+      return `<li class="row ${i.kind}${c.compact_mode ? " compact" : ""}" data-idx="${idx}" ${i.tap ? 'tabindex="0" role="button"' : ""}>
         ${c.show_icons ? `<span class="ico" style="color:${color}"><ha-icon icon="${esc(i.icon)}"></ha-icon></span>` : ""}
         <span class="main"><span class="title">${esc(i.title)}</span>${i.text ? `<span class="text">${esc(i.text)}</span>` : ""}</span>
-        <time datetime="${isNaN(i.ts) ? "" : i.ts.toISOString()}">${isNaN(i.ts) ? "" : esc(relativeTime(i.ts, now, locale))}</time>
+        <time datetime="${isNaN(i.ts) ? "" : i.ts.toISOString()}">${isNaN(i.ts) ? "" : esc(formatTime(i.ts, i.fmt, now, locale))}</time>
       </li>`;
     }).join("");
     this.shadowRoot.innerHTML = `<style>
@@ -262,10 +389,14 @@ export class ActivityFeedCard extends HTMLElement {
       .title{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .text{font-size:.85em;color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       time{font-size:.8em;color:var(--secondary-text-color);flex:none}
+      .row.compact{padding:4px 16px;gap:8px}
+      .row.compact .main{flex-direction:row;align-items:baseline;gap:6px}
+      .row.compact .text{flex:1;min-width:0}
+      ul.scroll{overflow-y:auto}ul.clip{overflow:hidden}
       .empty{padding:16px;color:var(--secondary-text-color)}
     </style>
     <ha-card>${c.title ? `<div class="head">${esc(c.title)}</div>` : ""}
-    ${items.length ? `<ul>${rows}</ul>` : `<div class="empty">${esc(c.empty_text)}</div>`}</ha-card>`;
+    ${items.length ? `<ul class="${c.scrollbars_enabled === false ? "clip" : "scroll"}"${c.max_height ? ` style="max-height:${esc(c.max_height)}"` : ""}>${rows}</ul>` : `<div class="empty">${esc(c.empty_text)}</div>`}</ha-card>`;
     this.shadowRoot.querySelectorAll(".row[role=button]").forEach((el) => {
       const open = () => {
         const it = items[Number(el.dataset.idx)];
@@ -288,6 +419,7 @@ const EDITOR_SCHEMA = [
   { name: "show_icons", selector: { boolean: {} } },
   { name: "state_color", selector: { boolean: {} } },
   { name: "more_info_on_tap", selector: { boolean: {} } },
+  { name: "compact_mode", selector: { boolean: {} } },
   { name: "show_empty", selector: { boolean: {} } },
 ];
 
