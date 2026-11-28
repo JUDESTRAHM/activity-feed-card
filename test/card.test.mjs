@@ -270,6 +270,49 @@ test("renderTemplate and formatTime helpers", () => {
   assert.match(mod.formatTime(new Date("2026-01-02T15:04:00"), "date", new Date(), "en"), /2026/);
 });
 
+test("all-day events use the local date, not UTC midnight (real-HA bug, 1.1.1)", async () => {
+  const d = (n) => { const x = new Date(); x.setDate(x.getDate() + n); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
+  const h = mockHass({ callApi: async () => [
+    { summary: "Today allday", start: { date: d(0) }, end: { date: d(1) } },
+    { summary: "Tomorrow allday", start: { date: d(1) }, end: { date: d(2) } },
+    { summary: "In a week", start: { date: d(7) }, end: { date: d(8) } },
+  ] });
+  const day = (e) => e.shadowRoot.querySelectorAll("time");
+  let el = await make({ show_notifications: false, entities: [], calendars: ["calendar.family"] }, h);
+  assert.deepEqual([...day(el)].map((t) => t.textContent), ["in 7 days", "tomorrow", "today"]);
+  assert.equal(mod.parseCalendarStart(d(0)).getDate(), new Date().getDate());
+  el = await make({ show_notifications: false, entities: [], calendars: ["calendar.family"], calendar_time_format: "time" }, h);
+  assert.deepEqual([...day(el)].map((t) => t.textContent), ["All day", "All day", "All day"]);
+  el = await make({ show_notifications: false, entities: [], calendars: ["calendar.family"], calendar_time_format: "datetime" }, h);
+  assert.ok([...day(el)].every((t) => !/\d:\d\d/.test(t.textContent)));
+});
+
+test("history: exclude_states applied before collapsing repeats (real-HA bug, 1.1.1)", async () => {
+  const t = (m) => new Date(Date.now() - m * 60000).toISOString();
+  const h = mockHass({ callApi: async (m, path) => path.startsWith("history/period/") ? [[
+    { state: "on", last_changed: t(50) }, { state: "unavailable", last_changed: t(40) }, { state: "on", last_changed: t(30) }, { state: "off", last_changed: t(5) },
+  ]] : [] });
+  const el = await make({ show_notifications: false, entities: [{ entity: "binary_sensor.front_door", include_history: true, max_history: 10, exclude_states: ["unavailable"] }] }, h);
+  assert.deepEqual(texts(el), ["Off", "On"]);
+});
+
+test("editor keeps object-form entity rows and does not write defaults (real-HA bug, 1.1.1)", async () => {
+  const ed = document.createElement("activity-feed-card-editor");
+  ed.setConfig({ type: "custom:activity-feed-card", title: "T", entities: ["lock.a", { entity: "sensor.b", name: "Mode", include_history: true }], days_ahead: 3 });
+  let cfg;
+  ed.addEventListener("config-changed", (e) => (cfg = e.detail.config));
+  const form = ed.querySelector("ha-form");
+  form.dispatchEvent(new CustomEvent("value-changed", { detail: { value: { ...form.data, compact_mode: true } } }));
+  assert.deepEqual(cfg.entities, ["lock.a", { entity: "sensor.b", name: "Mode", include_history: true }]);
+  assert.equal(cfg.compact_mode, true);
+  assert.equal(cfg.days_ahead, 3);
+  assert.equal(cfg.type, "custom:activity-feed-card");
+  for (const k of ["max_item_count", "show_icons", "empty_text", "calendar_refresh_minutes", "scrollbars_enabled"]) assert.ok(!(k in cfg), k);
+  // removing a row works; adding a plain id works
+  form.dispatchEvent(new CustomEvent("value-changed", { detail: { value: { ...form.data, entities: ["sensor.b", "light.c"] } } }));
+  assert.deepEqual(cfg.entities, [{ entity: "sensor.b", name: "Mode", include_history: true }, "light.c"]);
+});
+
 test("cleanup: disconnect clears timers", () => {
   document.body.innerHTML = "";
   dom.window.close();
