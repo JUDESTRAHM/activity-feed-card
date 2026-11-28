@@ -3,7 +3,7 @@
  * MIT License. Independent implementation; no code from other cards.
  * A feed of entity changes, calendar events and persistent notifications.
  */
-const CARD_VERSION = "1.1.0";
+const CARD_VERSION = "1.1.1";
 // Reserved for a future optional supporter tier. Nothing is gated today.
 const PRO_ENABLED = false;
 
@@ -68,6 +68,26 @@ export function formatTime(date, format, now, locale) {
   if (format === "datetime") return f({ dateStyle: "medium", timeStyle: "short" });
   return relativeTime(date, now, loc);
 }
+// All-day events carry a bare YYYY-MM-DD. new Date("2026-11-28") is UTC midnight, which is the
+// previous evening west of UTC, so build a local-midnight date instead.
+export function parseCalendarStart(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(s);
+}
+
+export function formatAllDay(date, format, now, locale) {
+  const loc = locale || undefined;
+  const f = (o) => { try { return new Intl.DateTimeFormat(loc, o).format(date); } catch (e) { return new Intl.DateTimeFormat("en", o).format(date); } };
+  if (format === "time") return "All day";
+  if (format === "date" || format === "datetime") return f({ dateStyle: "medium" });
+  const a = new Date(now); a.setHours(0, 0, 0, 0);
+  const b = new Date(date); b.setHours(0, 0, 0, 0);
+  const days = Math.round((b - a) / 86400000);
+  let rtf;
+  try { rtf = new Intl.RelativeTimeFormat(loc, { numeric: "auto" }); } catch (e) { rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" }); }
+  return rtf.format(days, "day");
+}
+
 // {{name}} placeholders; looks up each dotted name in the given objects in order.
 export function renderTemplate(tpl, ...sources) {
   return String(tpl).replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, key) => {
@@ -319,7 +339,7 @@ export class ActivityFeedCard extends HTMLElement {
       }
       const hist = cfg.include_history ? this._history[cfg.entity] : null;
       if (hist && hist.length) {
-        let rows = hist.filter((r) => r.state !== "unknown" && !isNaN(r.ts));
+        let rows = hist.filter((r) => r.state !== "unknown" && !isNaN(r.ts) && !excluded.includes(String(r.state)));
         if (cfg.remove_repeats !== false) rows = rows.filter((r, i) => i === 0 || r.state !== rows[i - 1].state);
         rows.sort((x, y) => y.ts - x.ts);
         rows.slice(0, Math.max(1, Number(cfg.max_history) || 3)).forEach((r) => push(r.ts, r.state));
@@ -339,7 +359,8 @@ export class ActivityFeedCard extends HTMLElement {
     for (const ev of this._events) {
       const s = ev.start?.dateTime || ev.start?.date || ev.start;
       if (!s) continue;
-      items.push({ kind: "calendar", ts: new Date(s), title: ev.summary || "Event", text: ev.location || "", icon: "mdi:calendar", on: false, fmt: c.calendar_time_format });
+      const allDay = !ev.start?.dateTime && !!ev.start?.date;
+      items.push({ kind: "calendar", allDay, ts: parseCalendarStart(s), title: ev.summary || "Event", text: ev.location || "", icon: "mdi:calendar", on: false, fmt: c.calendar_time_format });
     }
     items.sort((a, b) => b.ts - a.ts);
     return items.slice(0, c.max_item_count);
@@ -375,7 +396,7 @@ export class ActivityFeedCard extends HTMLElement {
       return `<li class="row ${i.kind}${c.compact_mode ? " compact" : ""}" data-idx="${idx}" ${i.tap ? 'tabindex="0" role="button"' : ""}>
         ${c.show_icons ? `<span class="ico" style="color:${color}"><ha-icon icon="${esc(i.icon)}"></ha-icon></span>` : ""}
         <span class="main"><span class="title">${esc(i.title)}</span>${i.text ? `<span class="text">${esc(i.text)}</span>` : ""}</span>
-        <time datetime="${isNaN(i.ts) ? "" : i.ts.toISOString()}">${isNaN(i.ts) ? "" : esc(formatTime(i.ts, i.fmt, now, locale))}</time>
+        <time datetime="${isNaN(i.ts) ? "" : i.ts.toISOString()}">${isNaN(i.ts) ? "" : esc(i.allDay ? formatAllDay(i.ts, i.fmt, now, locale) : formatTime(i.ts, i.fmt, now, locale))}</time>
       </li>`;
     }).join("");
     this.shadowRoot.innerHTML = `<style>
@@ -423,8 +444,22 @@ const EDITOR_SCHEMA = [
   { name: "show_empty", selector: { boolean: {} } },
 ];
 
+// Build the config to emit from the form value: keep entity rows written in object form
+// (name, icon, history...), and do not write defaults the user never had in their YAML.
+export function mergeEditorValue(orig, value) {
+  const out = {};
+  for (const [k, v] of Object.entries(value || {})) {
+    if (k in orig || (k in DEFAULTS ? v !== DEFAULTS[k] : v !== undefined && v !== "")) out[k] = v;
+  }
+  if (Array.isArray(value?.entities)) {
+    const old = new Map((orig.entities || []).filter((e) => e && typeof e === "object").map((e) => [e.entity, e]));
+    out.entities = value.entities.map((id) => old.get(id) || id);
+  }
+  return out;
+}
+
 export class ActivityFeedCardEditor extends HTMLElement {
-  setConfig(config) { this._config = config; this._render(); }
+  setConfig(config) { this._config = config; this._orig = config; this._render(); }
   set hass(h) { this._hass = h; if (this._form) this._form.hass = h; }
   _render() {
     if (!this._form) {
@@ -432,8 +467,7 @@ export class ActivityFeedCardEditor extends HTMLElement {
       this._form.computeLabel = (s) => s.name.replace(/_/g, " ");
       this._form.addEventListener("value-changed", (ev) => {
         ev.stopPropagation();
-        const config = { ...ev.detail.value };
-        // Keep entity rows that use object form: only plain ids are edited here
+        const config = mergeEditorValue(this._orig || {}, ev.detail.value);
         this._config = config;
         this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
       });
