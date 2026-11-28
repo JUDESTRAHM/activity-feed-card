@@ -113,6 +113,8 @@ sections:
 
 8 more ready-made views (living room, bedroom, kitchen, cameras, security, energy, mobile) are in the Home Dashboard Layout Pack ($9): https://dashpack.judestrahm.workers.dev/
 
+Free dashboard guides with copy-paste YAML: https://dashpack.judestrahm.workers.dev/guides/
+
 ## Coming from `home-feed-card`
 
 Change `type: custom:home-feed-card` to `type: custom:activity-feed-card`, remove the old resource and check the card. These carry over with the same names and meaning: `title`, `entities` (as ids or objects), `calendars`, `calendar_days_back`, `calendar_days_forward`, `calendar_time_format`, `show_empty`, `max_item_count`, `max_height`, `scrollbars_enabled`, `compact_mode`, `show_icons`, `show_notification_title`, `more_info_on_tap`, `state_color`, and per entity `name`, `icon`, `attribute`, `content_template`, `state_map`, `exclude_states`, `include_history`, `max_history`, `remove_repeats`, `format`, `multiple_items`, `list_attribute`, `timestamp_property` and `max_items`.
@@ -145,6 +147,8 @@ Differences you should know about:
 - [lovelace-light-controls-row](https://github.com/JUDESTRAHM/lovelace-light-controls-row): Home Assistant entities-card row for lights: toggle, brightness, color temperature, color sliders, picker and buttons (HACS custom repository; default listing pending)
 - [lovelace-media-shelf-card](https://github.com/JUDESTRAHM/lovelace-media-shelf-card): Home Assistant card: browse playlists or albums of a media player as a cover grid, pick the speaker, tap to play (HACS custom repository; default listing pending)
 - [lovelace-light-popup-sheet-card](https://github.com/JUDESTRAHM/lovelace-light-popup-sheet-card): Home Assistant light tile that opens a full-screen sheet with a big brightness slider and action buttons. Replaces the unmaintained light-popup-card (HACS custom repository; default listing pending)
+- [Card Gate](https://github.com/JUDESTRAHM/lovelace-card-gate): put any card behind a password or confirm tap.
+- [Radio Picker Card](https://github.com/JUDESTRAHM/lovelace-radio-picker-card): radio station picker.
 
 ## Development
 
